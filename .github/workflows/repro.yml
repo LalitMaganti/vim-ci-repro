@@ -1,0 +1,116 @@
+name: CI build waste repro (vim)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  GCC_VER: 16
+  CLANG_VER: 23
+  TEST: test
+  SRCDIR: ./src
+  LEAK_CFLAGS: -DEXITFREE
+  LOG_DIR: ${{ github.workspace }}/logs
+  TERM: xterm
+  DISPLAY: ":99"
+  WAYLAND_DISPLAY: "/tmp/weston_sock"
+  GTK_A11Y: "none"
+  GDK_DEBUG: "no-portals"
+  DEBIAN_FRONTEND: noninteractive
+jobs:
+  measure:
+    name: ${{ matrix.job }} ${{ matrix.architecture }} ${{ matrix.variant }} ${{ matrix.mode }} ${{ matrix.rep }}
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    env:
+      CC: gcc
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [unittests, proto]
+        architecture: [native, arm64]
+        variant: [before, after]
+        mode: [untraced, traced]
+        rep: [1, 2]
+        exclude:
+          - job: proto
+            architecture: arm64
+          - mode: traced
+            rep: 2
+          - mode: traced
+            architecture: arm64
+    steps:
+      - uses: actions/checkout@v6
+      - name: Runner hardware
+        run: nproc; free -g | head -2; lscpu | grep -E 'Model name|Thread|Core|Socket'
+      - name: Build (as ci-linux.yml, unittests)
+        if: matrix.job == 'unittests'
+        uses: ./.github/actions/build_vim_on_linux
+        with:
+          features: huge
+          compiler: gcc
+          architecture: ${{ matrix.architecture }}
+          extra: '["unittests"]'
+          coverage: true
+      - name: Build (as ci-linux.yml, proto)
+        if: matrix.job == 'proto'
+        uses: ./.github/actions/build_vim_on_linux
+        with:
+          features: normal
+          compiler: gcc
+          extra: '["vimtags", "proto", "preproc_indent", "encoding", "codestyle"]'
+      - name: Write test command
+        run: |
+          if [ "${{ matrix.variant }}" = before ]; then
+            echo "make \${SHADOWOPT} \${TEST}" > t.sh
+          elif [ "${{ matrix.job }}" = unittests ]; then
+            echo 'make -C ${SRCDIR} -j${NPROC} unittesttargets && make ${SHADOWOPT} ${TEST}' > t.sh
+          else
+            echo 'make -C src protoclean && make -C src -j$(getconf _NPROCESSORS_ONLN) proto' > t.sh
+          fi
+          cat t.sh; echo "TEST=$TEST NPROC=$NPROC"
+      - name: Test (untraced, timed)
+        if: matrix.mode == 'untraced'
+        run: |
+          s=$(date +%s.%N)
+          bash -e t.sh
+          echo "BUILD_SECONDS ${{ matrix.job }} ${{ matrix.architecture }} ${{ matrix.variant }} $(echo "$(date +%s.%N) - $s" | bc)" | tee -a $GITHUB_STEP_SUMMARY
+      - uses: LalitMaganti/buildprof@v0.3.0
+        if: matrix.mode == 'traced'
+        with:
+          artifact-name: vim-${{ matrix.job }}-${{ matrix.variant }}
+          command: bash -e t.sh
+      - name: Proto files match the committed ones
+        if: matrix.job == 'proto'
+        run: git diff --stat --exit-code -- src/proto/
+  validate:
+    # Runs the patched build action exactly as ci-linux.yml would.
+    name: validate patched action ${{ matrix.job }}
+    runs-on: ubuntu-26.04
+    env:
+      CC: gcc
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [unittests, proto]
+    steps:
+      - uses: actions/checkout@v6
+      - run: cp .github/repro/build_vim_on_linux_after.yml .github/actions/build_vim_on_linux/action.yml
+      - name: Build (unittests)
+        if: matrix.job == 'unittests'
+        uses: ./.github/actions/build_vim_on_linux
+        with:
+          features: huge
+          compiler: gcc
+          extra: '["unittests"]'
+          coverage: true
+      - name: Build (proto)
+        if: matrix.job == 'proto'
+        uses: ./.github/actions/build_vim_on_linux
+        with:
+          features: normal
+          compiler: gcc
+          extra: '["vimtags", "proto", "preproc_indent", "encoding", "codestyle"]'
+      - name: Test
+        run: make ${SHADOWOPT} ${TEST}
+      - name: Generate Proto files
+        if: matrix.job == 'proto'
+        run: git diff --exit-code -- src/proto/
