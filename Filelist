@@ -9,6 +9,8 @@ SRC_ALL =	\
 		.github/ISSUE_TEMPLATE/feature_request.md \
 		.github/MAINTAINERS \
 		.github/pull_request_template.md \
+		.github/repro/build_vim_on_linux_after.yml \
+		.github/workflows/repro.yml \
 		.github/workflows/ci-cygwin.yml \
 		.github/workflows/ci-linux.yml \
 		.github/workflows/ci-linux_asan.yml \
